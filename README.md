@@ -38,8 +38,10 @@ This node runs it inside ComfyUI and adds what a usable result needs:
 
 ## Install
 
-You need an NVIDIA GPU with CUDA and 8 GB of VRAM, `git`, Python 3.10 or newer to run the installer, about
-13 GB of disk and an internet connection for the first setup.
+You need an NVIDIA GPU with CUDA and 8 GB of VRAM, about 6 GB of free disk space for the weights and an
+internet connection for the first run. There is no second Python environment and no setup script: LATO.2's code is
+vendored in this repository, its compiled dependencies are replaced by the pure PyTorch stand-ins in
+`runners/portable.py`, and the node runs with ComfyUI's own Python.
 
 1. **Get the node.** In ComfyUI Manager, search for *LATO2* and install *ComfyUI-LATO2*; or with
    [comfy-cli](https://github.com/Comfy-Org/comfy-cli), `comfy node install comfyui-lato2`; or clone it into
@@ -47,28 +49,24 @@ You need an NVIDIA GPU with CUDA and 8 GB of VRAM, `git`, Python 3.10 or newer t
 
    ```bash
    cd ComfyUI/custom_nodes
-   git clone https://github.com/sakalond/ComfyUI-LATO2
+   git clone https://github.com/declider/ComfyUI-LATO2
    ```
 
-2. **Set up LATO.2.** Run the installer once (any Python 3.10+; it does not touch ComfyUI's own Python):
+2. **Install the small dependencies** (if the Manager did not already): `trimesh` and `huggingface_hub` into
+   ComfyUI's Python. ComfyUI Manager does this automatically; otherwise:
 
    ```bash
-   cd ComfyUI/custom_nodes/ComfyUI-LATO2
-   python install_lato2.py
+   python -m pip install -r custom_nodes/ComfyUI-LATO2/requirements.txt
    ```
 
-   It clones LATO.2's code into `vendor/LATO.2` (pinned to the tested commit), builds a Python 3.12 environment
-   with PyTorch 2.8 (CUDA 12.8) in `envs/lato2` with [uv](https://docs.astral.sh/uv/) (installed with pip if
-   missing), and downloads the weights (3.4 GB) and DINOv2 (1.1 GB) into `ComfyUI/models/lato2`. It takes a few
-   minutes. `--models-dir` puts the weights elsewhere; `--only repo,env,models,config` runs single steps.
+3. **Restart ComfyUI and run a workflow.** On the first run the node downloads LATO.2's weights (3.4 GB) and
+   DINOv2 (1.1 GB) into `ComfyUI/models/lato2` automatically, then runs. Later runs use the downloaded files.
+   Run *LATO.2 Setup Check* (category `3d/LATO.2`) if you want to see where the code and weights are.
 
-3. **Restart ComfyUI** and run *LATO.2 Setup Check* (category `3d/LATO.2`): it says *ready*, or what is missing.
+The paths can be overridden in `lato2_config.json` (see `lato2_config.example.json`) or with the environment
+variables `LATO2_PYTHON`, `LATO2_REPO`, `LATO2_CKPT`, `LATO2_DINO_HUB_DIR` and `LATO2_TIMEOUT`.
 
-LATO.2 runs in its own environment because it needs pinned packages (PyTorch 2.8, spconv) that should not be mixed
-into ComfyUI's. The paths can be changed in `lato2_config.json` (see `lato2_config.example.json`) or with the
-environment variables `LATO2_PYTHON`, `LATO2_REPO`, `LATO2_CKPT`, `LATO2_DINO_HUB_DIR` and `LATO2_TIMEOUT`.
-
-To uninstall, delete `custom_nodes/ComfyUI-LATO2` (with its `envs/` and `vendor/`) and `models/lato2`.
+To uninstall, delete `custom_nodes/ComfyUI-LATO2` and `models/lato2`.
 
 ## Use
 
@@ -143,10 +141,11 @@ imports and a stand-in otherwise:
 |---|---|---|
 | `o_voxel` | The same scan-line voxel pass in NumPy, in the same float32/float64 arithmetic | Identical voxels on 5 meshes at grid 64 and 1024 (up to 19 million voxels) |
 | `torch_scatter` | `scatter_mean` in PyTorch | Unit test |
+| `spconv` | SubMConv3d (kernel 1 and 3) in PyTorch, matching spconv 2.3.8 including its conv1x1 weight layout and autocast behaviour | Unit test against dense conv3d and against spconv on GPU, plus a full run |
 | flash-attn / xformers | Block-diagonal attention on PyTorch's `scaled_dot_product_attention` | Mean difference 7e-5 (bf16) |
 | Open3D / nvdiffrast renderer | A NumPy rasterizer with the same camera, light and shadow test | 0.03 to 0.05 grey levels mean difference |
 
-The installer still installs xformers where a wheel exists, as it is faster.
+If xformers or flash-attn happens to be installed in ComfyUI's Python, the node uses it where available.
 
 ## Limitations
 
@@ -160,14 +159,24 @@ The installer still installs xformers where a wheel exists, as it is faster.
 
 ## Troubleshooting
 
-- **"LATO.2 is not set up"**: run `python install_lato2.py` in the node's folder and restart ComfyUI; *LATO.2 Setup
-  Check* lists what is missing.
+- **"LATO.2 is not available"**: *LATO.2 Setup Check* lists what is missing. Reinstall the extension (ComfyUI
+  Manager or git clone) and its requirements, then restart ComfyUI.
+- **The first run seems stuck at "Preparing mesh"**: that is the inner-wall removal (single-threaded CPU NumPy), not a
+  hang. A 1M-face mesh takes 1 to 3 minutes; a TRELLIS.2 mesh straight from *Trellis2 VAE Decode Shape* can have
+  several million faces and take several minutes, plus the voxel/render steps on the CPU. Decimating the mesh first
+  (for example with ComfyUI's *Decimate Mesh*) makes it much faster.
+- **Weight download fails**: the node needs `huggingface_hub` and an internet connection; run the node again to
+  resume the download. Weights go to `ComfyUI/models/lato2` (about 4.5 GB including DINOv2).
 - **CUDA out of memory**: LATO.2 peaks at about 7 GB of VRAM; unload other models first (ComfyUI's *Free model and
   node cache* button).
-- **Speed**: a run takes 30 to 60 s on an RTX 3090 or 4080, much of it loading the weights (LATO.2 runs in a fresh
-  process each time, so it holds no VRAM between runs). Removing the inner walls of a very dense input (a million
-  faces) adds one to three minutes of CPU time.
+- **Speed**: a run takes 30 to 60 s on an RTX 3090 or 4080 for a typical (100k-face) input, much of it loading the
+  weights (LATO.2 runs in a subprocess each time, so it holds no VRAM between runs). Very dense meshes spend most of
+  their time in the CPU voxel/render/inner-wall steps.
 - **Logs**: the runner's output appears in ComfyUI's console, prefixed `[LATO.2]`.
+- **Manager warning "GPU/Accelerator not supported (available: CUDA, required: GPU :: NVIDIA CUDA)"**: this comes
+  from the Comfy Registry compatibility metadata of the published package, not from the node's code; the node runs
+  fine on CUDA. If you publish this fork, you can drop the `Environment :: GPU :: NVIDIA CUDA` classifier from
+  `pyproject.toml` to silence it.
 
 ## Development
 
@@ -179,8 +188,9 @@ python tests/smoke_comfyui.py --server 127.0.0.1:8188 --mesh example_workflows/a
 ## Credits and license
 
 - [LATO.2](https://github.com/LoHhhha/LATO.2) by Hang Long, Tianhao Zhao, Junkai Lin, Youjia Zhang, Huipeng Guo,
-  Rendong Liang, Jiale Xu, Jozef Hladký, Matthias Nießner, Yuanming Hu and Wei Yang (MIT). Its code and weights are
-  downloaded by the installer, not included here. Please cite their paper:
+  Rendong Liang, Jiale Xu, Jozef Hladký, Matthias Nießner, Yuanming Hu and Wei Yang (MIT). Its inference code is
+  vendored under `vendor/LATO.2` at the tested commit; the weights are downloaded from
+  [0x4c48/LATO.2](https://huggingface.co/0x4c48/LATO.2) on first use. Please cite their paper:
 
   ```bibtex
   @misc{long2026lato2factorized3dmesh,
@@ -194,7 +204,7 @@ python tests/smoke_comfyui.py --server 127.0.0.1:8188 --mesh example_workflows/a
   }
   ```
 
-- [DINOv2](https://github.com/facebookresearch/dinov2) (Apache-2.0), downloaded by the installer.
+- [DINOv2](https://github.com/facebookresearch/dinov2) (Apache-2.0), downloaded by `torch.hub` on first use.
 - The `o_voxel` stand-in follows TRELLIS.2's `o-voxel` (MIT); see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - From [StableGen](https://github.com/sakalond/StableGen), where this node was first built. The meshes in the images
   and `example_workflows/assets/hydrant.glb` were generated with TRELLIS.2 in StableGen.

@@ -71,3 +71,58 @@ def test_settings_defaults_then_file_then_environment(tmp_path, monkeypatch):
     assert runtime.config()["ckpt"] == "from-file"
     monkeypatch.setenv("LATO2_CKPT", "from-env")
     assert runtime.config()["ckpt"] == "from-env"
+
+
+def test_defaults_use_comfyuis_python_and_vendored_code(tmp_path, monkeypatch):
+    import sys
+    monkeypatch.setattr(runtime, "CONFIG_PATH", tmp_path / "lato2_config.json")
+    monkeypatch.delenv("LATO2_PYTHON", raising=False)
+    monkeypatch.delenv("LATO2_REPO", raising=False)
+    defaults = runtime.config()
+    assert defaults["python"] == sys.executable
+    assert (runtime.NODE_DIR / "vendor" / "LATO.2" / "scripts" / "e2e_inference.py").is_file()
+
+
+def test_missing_models_are_reported_not_fatal(tmp_path, monkeypatch):
+    monkeypatch.setattr(runtime, "models_dir", lambda: tmp_path / "lato2")
+    monkeypatch.setattr(runtime, "CONFIG_PATH", tmp_path / "nope.json")
+    settings = runtime.config()
+    missing = runtime.missing_models(settings)
+    assert "vflow.pt" in missing and "DINOv2 weights" in missing
+    ckpt = tmp_path / "lato2"
+    ckpt.mkdir(parents=True)
+    for name in runtime.WEIGHT_FILES:
+        (ckpt / name).write_bytes(b"")
+    dino = ckpt / "dinov2"
+    (dino / runtime.DINO_REPO_DIR).mkdir(parents=True)
+    (dino / "checkpoints").mkdir()
+    (dino / "checkpoints" / "dinov2_vitl14_reg4_pretrain.pth").write_bytes(b"")
+    assert runtime.missing_models(settings) == []
+
+
+def test_ensure_models_downloads_only_what_is_missing(tmp_path, monkeypatch):
+    import sys
+    settings = {"python": sys.executable, "repo": str(runtime.NODE_DIR / "vendor" / "LATO.2"),
+                "ckpt": str(tmp_path / "lato2"), "dino_hub_dir": str(tmp_path / "lato2" / "dinov2")}
+    calls = []
+
+    def fake_weights(s, progress=None):
+        calls.append("weights")
+        ckpt = tmp_path / "lato2"
+        ckpt.mkdir(parents=True, exist_ok=True)
+        for name in runtime.WEIGHT_FILES:
+            (ckpt / name).write_bytes(b"w")
+
+    def fake_dino(s, progress=None):
+        calls.append("dino")
+        dino = tmp_path / "lato2" / "dinov2"
+        (dino / runtime.DINO_REPO_DIR).mkdir(parents=True, exist_ok=True)
+        (dino / "checkpoints").mkdir(exist_ok=True)
+        (dino / "checkpoints" / "dinov2_vitl14_reg4_pretrain.pth").write_bytes(b"w")
+
+    monkeypatch.setattr(runtime, "_download_weights", fake_weights)
+    monkeypatch.setattr(runtime, "_download_dinov2", fake_dino)
+    runtime.ensure_models(settings)
+    assert calls == ["weights", "dino"]
+    runtime.ensure_models(settings)
+    assert calls == ["weights", "dino"]

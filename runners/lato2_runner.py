@@ -1,4 +1,4 @@
-"""LATO.2 low-poly re-meshing of one mesh (run with the LATO.2 environment's Python).
+"""LATO.2 low-poly re-meshing of one mesh (run with ComfyUI's Python; compiled deps are portable stand-ins).
 
     python lato2_runner.py --repo LATO2_DIR --ckpt CKPT_DIR --input mesh.glb --output out.glb
         [--vert_num 2000] [--seed 42] [--vflow_steps 24] [--tflow_steps 50] [--cfg 3.0] [--no-solidify]

@@ -102,3 +102,60 @@ def test_block_diagonal_attention_matches_per_segment_attention():
     plain = portable.memory_efficient_attention(q2, q2, q2)
     ref = F.scaled_dot_product_attention(q2.transpose(1, 2), q2.transpose(1, 2), q2.transpose(1, 2)).transpose(1, 2)
     assert torch.allclose(plain, ref, atol=1e-6)
+
+
+def _random_sparse(torch, batch, shape, density=0.5, seed=0, device="cpu"):
+    generator = torch.Generator().manual_seed(seed)
+    coords = []
+    for b in range(batch):
+        grid = torch.cartesian_prod(*[torch.arange(s) for s in shape])
+        chosen = grid[torch.rand(len(grid), generator=generator) < density]
+        coords.append(torch.cat([torch.full((len(chosen), 1), b), chosen], dim=1))
+    return torch.cat(coords).to(torch.int32).to(device)
+
+
+def test_sparse_conv_matches_dense_conv3d():
+    torch = pytest.importorskip("torch")
+    import torch.nn.functional as F
+    for batch, shape, kernel in [(1, (5, 6, 7), 3), (2, (4, 5, 6), 3)]:
+        coords = _random_sparse(torch, batch, shape, 0.45, seed=kernel + batch)
+        n = len(coords)
+        feats = torch.randn(n, 5, dtype=torch.float64)
+        conv = portable.SubMConv3d(5, 4, kernel).double()
+        out = conv(portable.SparseConvTensor(feats, coords, list(shape), batch)).features
+        dense = torch.zeros(batch, 5, *shape, dtype=torch.float64)
+        dense[coords[:, 0].long(), :, coords[:, 1].long(), coords[:, 2].long(), coords[:, 3].long()] = feats
+        weight = conv.weight.permute(0, 4, 1, 2, 3).contiguous()  # F.conv3d wants (out, in, kx, ky, kz)
+        reference = F.conv3d(dense, weight, conv.bias, padding=(kernel - 1) // 2)
+        reference = reference[coords[:, 0].long(), :, coords[:, 1].long(), coords[:, 2].long(), coords[:, 3].long()]
+        assert torch.allclose(out, reference, atol=1e-7), (out - reference).abs().max().item()
+    # Kernel 1 follows spconv 2.3.8's 1x1 fast path: weight (out, 1, 1, 1, in) read as (in, out).
+    feats = torch.randn(9, 4, dtype=torch.float64)
+    coords = _random_sparse(torch, 2, (3, 3, 3), 0.3, seed=5)
+    conv = portable.SubMConv3d(4, 5, 1).double()
+    out = conv(portable.SparseConvTensor(feats[:len(coords)], coords, [3, 3, 3], 2)).features
+    reference = feats[:len(coords)] @ conv.weight.view(4, 5) + conv.bias
+    assert torch.allclose(out, reference, atol=1e-7)
+
+
+def test_sparse_conv_matches_installed_spconv():
+    torch = pytest.importorskip("torch")
+    spconv = pytest.importorskip("spconv.pytorch")
+    if not torch.cuda.is_available():
+        pytest.skip("spconv needs CUDA")
+    torch.manual_seed(1)
+    batch, shape = 2, (7, 8, 9)
+    coords = _random_sparse(torch, batch, shape, 0.5, seed=2, device="cuda")
+    coords = coords[torch.randperm(len(coords), generator=torch.Generator().manual_seed(9))]
+    feats = torch.randn(len(coords), 6, device="cuda")
+    for kernel in (3, 1):
+        reference_conv = spconv.SubMConv3d(6, 5, kernel).cuda().eval()
+        standin = portable.SubMConv3d(6, 5, kernel).cuda().eval()
+        standin.load_state_dict(reference_conv.state_dict())
+        reference = reference_conv(spconv.SparseConvTensor(feats, coords, list(shape), batch)).features
+        out = standin(portable.SparseConvTensor(feats, coords, list(shape), batch)).features
+        assert torch.allclose(out, reference, atol=1e-5), (out.float() - reference.float()).abs().max().item()
+        with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
+            reference_ac = reference_conv(spconv.SparseConvTensor(feats.float(), coords, list(shape), batch)).features
+            out_ac = standin(portable.SparseConvTensor(feats.float(), coords, list(shape), batch)).features
+        assert torch.allclose(out_ac.float(), reference_ac.float(), atol=1e-5), (out_ac.float() - reference_ac.float()).abs().max().item()

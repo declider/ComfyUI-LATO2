@@ -1,7 +1,7 @@
 """ComfyUI nodes for LATO.2 low-poly re-meshing.
 
 LATO.2 Low-Poly Remesh takes a connected MESH (native TRELLIS.2, Hunyuan3D) or 3D file (Load 3D), a path, or a mesh
-picked or uploaded from the input folder, runs LATO.2 in its own environment (runtime.py) and returns a MESH
+picked or uploaded from the input folder, runs LATO.2 (runtime.py, downloads its weights on first use) and returns a MESH
 (Save 3D Model and the other mesh nodes), a 3D file (Preview 3D) and the GLB's path relative to the output folder.
 """
 from __future__ import annotations
@@ -250,7 +250,7 @@ class LATO2SetupCheck:
     """Report whether LATO.2 is set up and where it looks for its environment, code and weights."""
 
     CATEGORY = CATEGORY
-    DESCRIPTION = "Shows whether LATO.2's environment, code and weights are in place, and how to install them."
+    DESCRIPTION = "Shows whether LATO.2's code and weights are in place and where they are; missing weights download on first use."
     RETURN_TYPES = ("STRING",)
     RETURN_NAMES = ("status",)
     FUNCTION = "check"

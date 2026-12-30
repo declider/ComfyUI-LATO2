@@ -234,6 +234,195 @@ def _install_xformers():
     sys.modules['xformers.ops.fmha'] = fmha
 
 
+# --- spconv.pytorch -----------------------------------------------------------------------------------------------
+# Only the sparse convolution VertexVAE uses in inference: SubMConv3d (output coordinates = input coordinates),
+# kernel 1 or 3, stride 1, dilation 1. Weights keep spconv's layout (out_channels, kx, ky, kz, in_channels) so
+# existing checkpoints load unchanged. A submanifold convolution sums over the present neighbours of each voxel:
+# for every kernel offset, look the neighbour voxel up by coordinate key and add its features times that offset's
+# weights.
+
+class SparseConvTensor:
+    """The parts of spconv's SparseConvTensor LATO.2 touches: features, indices (batch, x, y, z), spatial_shape,
+    batch_size, and the attribute names its SparseTensor wrapper copies around."""
+
+    def __init__(self, features, indices, spatial_shape, batch_size, grid=None, voxel_num=None, indice_dict=None,
+                 benchmark=False, permanent_thrust_allocator=False, enable_timer=False, force_algo=None):
+        self._features = features
+        self.indices = indices
+        self.spatial_shape = [int(v) for v in spatial_shape]
+        self.batch_size = int(batch_size)
+        self.grid = grid
+        self.voxel_num = voxel_num
+        self.indice_dict = {} if indice_dict is None else indice_dict
+        self.benchmark = benchmark
+        self.benchmark_record = {}
+        self.thrust_allocator = None
+        self._timer = None
+        self.force_algo = force_algo
+        self.int8_scale = None
+
+    @property
+    def features(self):
+        return self._features
+
+    @features.setter
+    def features(self, value):
+        raise ValueError("use replace_feature(value) to replace a SparseConvTensor's features")
+
+    def replace_feature(self, feature):
+        new = SparseConvTensor(feature, self.indices, self.spatial_shape, self.batch_size, self.grid, self.voxel_num,
+                               self.indice_dict)
+        new.benchmark = self.benchmark
+        new.benchmark_record = self.benchmark_record
+        new.thrust_allocator = self.thrust_allocator
+        new._timer = self._timer
+        new.force_algo = self.force_algo
+        new.int8_scale = self.int8_scale
+        return new
+
+    def __repr__(self):
+        return f"SparseConvTensor[shape={tuple(self.features.shape)}]"
+
+
+def _triple(value):
+    return tuple(int(v) for v in value) if isinstance(value, (tuple, list)) else (int(value),) * 3
+
+
+class _SparseConv3d:
+    """SubMConv3d (stride 1, kernel 1 or 3, dilation 1) in pure PyTorch, with spconv's parameter layout."""
+
+    class ConvAlgo:
+        Native = 'native'
+        MaskImplicitGemm = 'implicit_gemm'
+
+    def __new__(cls, *args, **kwargs):
+        # nn.Module subclass is defined below lazily so this module imports without torch at import time.
+        import torch
+        import torch.nn as nn
+
+        class _Impl(nn.Module):
+            def __init__(self, in_channels, out_channels, kernel_size, stride=1, padding=0, dilation=1, groups=1,
+                         bias=True, indice_key=None, algo=None, **unused):
+                super().__init__()
+                self.in_channels = int(in_channels)
+                self.out_channels = int(out_channels)
+                self.kernel_size = _triple(kernel_size)
+                self.stride = _triple(stride)
+                self.padding = _triple(padding)
+                self.dilation = _triple(dilation)
+                self.groups = int(groups)
+                self.indice_key = indice_key
+                k = self.kernel_size
+                self.weight = nn.Parameter(torch.empty(self.out_channels, k[0], k[1], k[2],
+                                                       self.in_channels // self.groups))
+                if bias:
+                    self.bias = nn.Parameter(torch.empty(self.out_channels))
+                else:
+                    self.register_parameter('bias', None)
+                nn.init.kaiming_uniform_(self.weight, a=5 ** 0.5)
+                if self.bias is not None:
+                    bound = 1.0 / (self.in_channels * k[0] * k[1] * k[2]) ** 0.5
+                    nn.init.uniform_(self.bias, -bound, bound)
+
+            def forward(self, x: SparseConvTensor):
+                if self.groups != 1 or self.stride != (1, 1, 1) or self.padding != (0, 0, 0) or self.dilation != (1, 1, 1):
+                    raise NotImplementedError("the portable spconv stand-in supports SubMConv3d (stride 1, dilation 1, "
+                                              "padding 0, groups 1) only")
+                feats = x.features.reshape(x.features.shape[0], -1)
+                indices = x.indices
+                count = feats.shape[0]
+                if count == 0:
+                    return SparseConvTensor(feats.new_zeros((0, self.out_channels)), indices, x.spatial_shape,
+                                            x.batch_size)
+                if self.kernel_size == (1, 1, 1):
+                    # spconv 2.3.8's 1x1 fast path (SparseConvolution._conv_forward, conv1x1, KRSC weights):
+                    # it multiplies by weight.view(in_channels, out_channels), i.e. it reads the (out, 1, 1, 1, in)
+                    # parameter with its flat order reinterpreted as (in, out). LATO.2's checkpoints were trained
+                    # with that layout, so reproducing it is what keeps the 1x1 skip connections faithful. Like
+                    # spconv, this is a torch.mm call, so it follows the active autocast dtype.
+                    out = torch.mm(feats, self.weight.view(self.in_channels, self.out_channels))
+                    if self.bias is not None:
+                        out += self.bias
+                    return SparseConvTensor(out, indices, x.spatial_shape, x.batch_size)
+                spatial = [int(v) for v in x.spatial_shape]
+                s0, s1, s2 = spatial
+                b = indices[:, 0].long()
+                cx = indices[:, 1].long()
+                cy = indices[:, 2].long()
+                cz = indices[:, 3].long()
+                keys = ((b * s0 + cx) * s1 + cy) * s2 + cz
+                order = torch.argsort(keys)
+                sorted_keys = keys[order]
+                sorted_feats = feats[order]
+                acc = torch.zeros((count, self.out_channels), dtype=feats.dtype, device=feats.device)
+                # spconv's CUDA kernels do not take part in torch.autocast: with the wrapper's float32 cast they
+                # compute in float32. Keep the same here instead of letting autocast turn the matmuls into bf16.
+                autocast = torch.autocast(device_type=feats.device.type, enabled=False)
+                k0, k1, k2 = self.kernel_size
+                half0, half1, half2 = (k0 - 1) // 2, (k1 - 1) // 2, (k2 - 1) // 2
+                last = count - 1
+                with autocast:
+                    for kx in range(k0):
+                        dx = kx - half0
+                        nx = cx + dx
+                        in_x = (nx >= 0) & (nx < s0)
+                        for ky in range(k1):
+                            dy = ky - half1
+                            ny = cy + dy
+                            in_y = in_x & (ny >= 0) & (ny < s1)
+                            for kz in range(k2):
+                                dz = kz - half2
+                                nz = cz + dz
+                                in_z = in_y & (nz >= 0) & (nz < s2)
+                                weight = self.weight[:, kx, ky, kz, :]  # (out_channels, in_channels)
+                                if dx == 0 and dy == 0 and dz == 0:
+                                    acc += feats @ weight.t()
+                                    continue
+                                neighbor = ((b * s0 + nx) * s1 + ny) * s2 + nz
+                                if not bool(in_z.all()):
+                                    neighbor = torch.where(in_z, neighbor, torch.full_like(neighbor, -1))
+                                pos = torch.searchsorted(sorted_keys, neighbor)
+                                pos_clamped = pos.clamp_(max=last)
+                                hit = in_z & (sorted_keys[pos_clamped] == neighbor)
+                                if not bool(hit.any()):
+                                    continue
+                                gathered = sorted_feats[pos_clamped] * hit.unsqueeze(1).to(sorted_feats.dtype)
+                                acc += gathered @ weight.t()
+                    if self.bias is not None:
+                        acc = acc + self.bias
+                # acc is already in the input's row order: each row i looked up the neighbours of its own coords.
+                return SparseConvTensor(acc, indices, x.spatial_shape, x.batch_size)
+
+        return _Impl(*args, **kwargs)
+
+
+class SubMConv3d(_SparseConv3d):
+    pass
+
+
+class SparseConv3d(_SparseConv3d):
+    """Sparse convolution with stride/padding: not used by LATO.2 inference; kept for imports."""
+
+
+class SparseInverseConv3d(_SparseConv3d):
+    """Not used by LATO.2 inference; kept for imports."""
+
+
+def _install_spconv():
+    package = types.ModuleType('spconv')
+    package.__path__ = []
+    pytorch = types.ModuleType('spconv.pytorch')
+    pytorch.SparseConvTensor = SparseConvTensor
+    pytorch.SubMConv3d = SubMConv3d
+    pytorch.SparseConv3d = SparseConv3d
+    pytorch.SparseInverseConv3d = SparseInverseConv3d
+    pytorch.ConvAlgo = _SparseConv3d.ConvAlgo
+    package.pytorch = pytorch
+    package.ConvAlgo = _SparseConv3d.ConvAlgo
+    sys.modules['spconv'] = package
+    sys.modules['spconv.pytorch'] = pytorch
+
+
 def install(log=print):
     """Register stand-ins for the packages that do not import; returns their names. LATO2_PORTABLE=1 uses every
     stand-in even where the real package is installed (to compare the two)."""
@@ -245,6 +434,9 @@ def install(log=print):
     if force or not _imports('torch_scatter'):
         _install_torch_scatter()
         used.append('torch_scatter')
+    if force or not _imports('spconv.pytorch'):
+        _install_spconv()
+        used.append('spconv')
     if force:
         _install_xformers()
         used.append('xformers')

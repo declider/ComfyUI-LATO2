@@ -4788,10 +4788,10 @@
       "outputs": [],
       "properties": {},
       "widgets_values": [
-        "# TRELLIS.2 to a low-poly mesh\n\nComfyUI's native TRELLIS.2 template (image to 3D), with **LATO.2 Low-Poly Remesh** added on the right. It takes the shape straight from **Trellis2 VAE Decode Shape**: LATO.2 removes TRELLIS.2's inner wall itself, so no other mesh processing is needed before it.\n\nNeeds the TRELLIS.2 models used by the template (see its notes) and ComfyUI-LATO2 set up (`python install_lato2.py`). The low-poly result has no texture; the template's texturing branch still textures the original high-poly mesh."
+        "# TRELLIS.2 to a low-poly mesh\n\nComfyUI's native TRELLIS.2 template (image to 3D), with **LATO.2 Low-Poly Remesh** added on the right. It takes the shape straight from **Trellis2 VAE Decode Shape**: LATO.2 removes TRELLIS.2's inner wall itself, so no other mesh processing is needed before it.\n\nNeeds the TRELLIS.2 models used by the template (see its notes). ComfyUI-LATO2 downloads its own weights on the first run. The low-poly result has no texture; the template's texturing branch still textures the original high-poly mesh."
       ],
       "widgets_values_named": {
-        "text": "# TRELLIS.2 to a low-poly mesh\n\nComfyUI's native TRELLIS.2 template (image to 3D), with **LATO.2 Low-Poly Remesh** added on the right. It takes the shape straight from **Trellis2 VAE Decode Shape**: LATO.2 removes TRELLIS.2's inner wall itself, so no other mesh processing is needed before it.\n\nNeeds the TRELLIS.2 models used by the template (see its notes) and ComfyUI-LATO2 set up (`python install_lato2.py`). The low-poly result has no texture; the template's texturing branch still textures the original high-poly mesh."
+        "text": "# TRELLIS.2 to a low-poly mesh\n\nComfyUI's native TRELLIS.2 template (image to 3D), with **LATO.2 Low-Poly Remesh** added on the right. It takes the shape straight from **Trellis2 VAE Decode Shape**: LATO.2 removes TRELLIS.2's inner wall itself, so no other mesh processing is needed before it.\n\nNeeds the TRELLIS.2 models used by the template (see its notes). ComfyUI-LATO2 downloads its own weights on the first run. The low-poly result has no texture; the template's texturing branch still textures the original high-poly mesh."
       },
       "color": "#432",
       "bgcolor": "#653"

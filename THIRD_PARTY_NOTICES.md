@@ -1,7 +1,8 @@
 # Third-party notices
 
-ComfyUI-LATO2 does not include LATO.2's code or weights, DINOv2 or PyTorch: `install_lato2.py` downloads them, each
-under its own license. Parts of this repository follow other projects' code:
+ComfyUI-LATO2 vendors LATO.2's inference code in `vendor/LATO.2` (MIT, pinned to the tested commit). Its model
+weights are downloaded from Hugging Face on first use; DINOv2 and PyTorch are supplied by ComfyUI or downloaded by
+`torch.hub`. Each keeps its own license. Parts of this repository follow other projects' code:
 
 ## TRELLIS.2 o-voxel (MIT)
 
@@ -34,8 +35,16 @@ SOFTWARE
 
 ## LATO.2 (MIT)
 
-`runners/white_model_render.py` reproduces the camera, crop, colours and light direction of LATO.2's
+`vendor/LATO.2` is LATO.2's inference source code at commit `fbb1f5a5755e6db8700cf6922fd506830b7cdccd` (dataset,
+models, modules, scripts and utils; the repository's README, LICENSE and setup script are kept or omitted as noted
+there). `runners/white_model_render.py` reproduces the camera, crop, colours and light direction of LATO.2's
 `WhiteModelRenderer` (`dataset/mesh_render.py`); `runners/lato2_runner.py` drives LATO.2's own inference script.
+
+## spconv (Apache-2.0)
+
+`runners/portable.py` contains a PyTorch stand-in for the small part of spconv 2.3.8 that LATO.2 inference uses
+(`SparseConvTensor`, `SubMConv3d`, `SparseConv3d`), matching its API, weight layout and conv1x1 fast-path behaviour.
+spconv is Copyright 2021 Yan Yan and licensed under the Apache License 2.0 (https://github.com/traveller59/spconv).
 
 ```
 MIT License
