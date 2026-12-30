@@ -1,5 +1,20 @@
 # ComfyUI-LATO2
 
+> **TL;DR — why this fork exists.** This is a fork of [sakalond/ComfyUI-LATO2](https://github.com/sakalond/ComfyUI-LATO2)
+> that removes the separate Python virtual environment and the manual `install_lato2.py` setup step. The original
+> node built a second Python 3.12 / PyTorch 2.8 / CUDA 12.8 environment (with `spconv` and other compiled packages)
+> and left it to the user to run an installer script, download models and configure paths. In this fork LATO.2's
+> inference code is vendored, all compiled dependencies (`spconv`, `o_voxel`, `torch_scatter`, FlashAttention /
+> xFormers, the offscreen renderer) are replaced with pure-PyTorch / NumPy stand-ins, and the weights plus DINOv2
+> download automatically into `ComfyUI/models/lato2` on the first run. Install it like any other ComfyUI extension
+> (Manager, `comfy node install`, or `git clone`), run a workflow, and it works in ComfyUI's own Python with no
+> extra environment, no setup script and no CUDA-version-specific packages. Model output is unchanged (the
+> pure-PyTorch `spconv` stand-in matches real `spconv` 2.3.8 numerically).
+>
+> **AI disclosure:** the investigation, code changes, tests, documentation and packaging in this fork were done by
+> an AI coding agent (with human review and direction). The upstream project and its authors are not responsible
+> for this fork.
+
 Low-poly remeshing in ComfyUI with [LATO.2](https://github.com/LoHhhha/LATO.2): turn a dense generated mesh
 (TRELLIS.2, Hunyuan3D, a scan) into a clean, artist-like low-poly mesh of 200 to 5000 vertices. Windows and Linux,
 nothing to compile.
@@ -42,6 +57,11 @@ You need an NVIDIA GPU with CUDA and 8 GB of VRAM, about 6 GB of free disk space
 internet connection for the first run. There is no second Python environment and no setup script: LATO.2's code is
 vendored in this repository, its compiled dependencies are replaced by the pure PyTorch stand-ins in
 `runners/portable.py`, and the node runs with ComfyUI's own Python.
+
+The node uses only ComfyUI's Python, PyTorch, NumPy and a few small pure-Python packages (`trimesh`,
+`huggingface_hub`). It has no compiled extensions and no hardcoded paths, so it does not depend on a specific
+PyTorch/CUDA build or a specific ComfyUI installation method (Desktop, portable, manual git install, Manager or
+`comfy-cli` on Windows or Linux). Tested on Windows with ComfyUI Desktop (Python 3.13, PyTorch 2.12 cu130).
 
 1. **Get the node.** In ComfyUI Manager, search for *LATO2* and install *ComfyUI-LATO2*; or with
    [comfy-cli](https://github.com/Comfy-Org/comfy-cli), `comfy node install comfyui-lato2`; or clone it into

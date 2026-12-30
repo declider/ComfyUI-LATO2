@@ -5,7 +5,7 @@ version = "0.2.0"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
 # LATO.2's code is vendored; its compiled dependencies are pure PyTorch stand-ins (runners/portable.py).
-dependencies = ["trimesh", "huggingface_hub"]
+dependencies = ["trimesh>=4.0", "huggingface_hub>=0.23"]
 classifiers = [
     "Operating System :: Microsoft :: Windows",
     "Operating System :: POSIX :: Linux",

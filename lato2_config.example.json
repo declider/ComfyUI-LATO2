@@ -1,5 +1,5 @@
 {
-  "ckpt": "D:/models/lato2",
-  "dino_hub_dir": "D:/models/lato2/dinov2",
+  "ckpt": "C:/ComfyUI/models/lato2",
+  "dino_hub_dir": "C:/ComfyUI/models/lato2/dinov2",
   "timeout": 1800
 }
